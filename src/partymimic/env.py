@@ -291,7 +291,7 @@ class TrackingSim:
         worlds, so the random stream differs from reset()). Only the configuration used here is supported: no pushes,
         no sensing state, no per-episode mjlab randomization terms, no actuator delays."""
         assert not self.eval_mode and not self.pipe.stateful and not self.push_enabled
-        assert not self.randomizer._terms and self.spec.dr.solref_geoms is None and self.spec.dr.com_mass_range is None
+        assert (self.spec.dr.static or (not self.randomizer._terms and self.spec.dr.solref_geoms is None)) and self.spec.dr.com_mass_range is None
         N, dev, m, c = self.N, self.device, self.motion, self.spec.dr
         d = mask
         d1 = d.unsqueeze(-1)

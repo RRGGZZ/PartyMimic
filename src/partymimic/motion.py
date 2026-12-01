@@ -172,6 +172,7 @@ class MotionLib:
         for s, n in zip(self.clip_start.tolist(), self.clip_len.tolist()):
             floor[s : s + n] = z[s : s + n].quantile(q, dim=0)
         self.ref_contact = ((z < floor + margin) & (vh < vmax)).float()
+        self.ref_floor, self.ref_margin = floor, margin  # --contact_floor
 
     def bodies(self, f: torch.Tensor):
         """Tracked-body positions, rotations, linear and angular velocities of reference frames f (any shape)."""

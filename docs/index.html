@@ -214,7 +214,8 @@
   12,000 iterations, 2 seeds, absolute-heading error, MLP), the earlier version of this recipe (earlier guards, no
   end-effector terms) already tracks at least as precisely, five-set mean 45.1 vs 45.1 mm on G1 and 46.4 vs 47.8 mm on RP1.
   The training defaults are the deployment recipe: these kernels, guards and end-effector terms plus a 5&ndash;20 ms
-  command lag in training (<code>--act_lag 1,4</code>), without the clip allocation and <code>--obs_err kp</code>; under a
+  command lag in training (<code>--act_lag 1,4</code>), the wrist kernels in the pelvis frame and static contact and joint
+  randomization (<a href="#recipe">Recipe</a>), without the clip allocation and <code>--obs_err kp</code>; under a
   topic-based deployment latency they cut RP1 ankle chatter from 1.40&deg; to 0.39&deg; and foot slip from 3.75 to
   1.03 cm/s (<a href="#latency">Sim2real</a>).
   Scored by the <a href="https://egalahad.github.io/sim2real/leaderboard/">sim2real leaderboard</a>
@@ -515,7 +516,11 @@
       <td>Narrower than BeyondMimic's 1.0 so BPTT still has slope at cm-level errors.</td></tr>
   <tr><td>Command lag in training</td><td><code>--act_lag 1,4</code></td><td class="n">RP1 under a 10&ndash;20 ms command delay: ankle chatter 0.39&deg; &rarr; 1.37&deg;, foot slip 1.03 &rarr; 2.22 cm/s</td>
       <td>New joint targets reach the actuators 5&ndash;20 ms late in training, as on a topic-based deployment stack; without it the policy turns the delay into chatter (see <a href="#sim2real">Sim2real</a>).</td></tr>
-  <tr><td>Horizon 32</td><td><code>--horizon 32</code></td><td class="n">16 steps: +5.9 mm</td>
+    <tr><td>Wrist kernels</td><td><code>--wrist_frame pelvis --wrist_std 0.05 --wrist_ori_kernel 0.5</code></td><td class="n">&mdash;</td>
+      <td>The wrist position kernel compares the wrists in each body's own pelvis frame with an absolute 5 cm width, plus a wrist orientation kernel (0.3 rad), so leg and root errors are not charged to the hands.</td></tr>
+  <tr><td>Static randomization</td><td><code>--dr_solref 0.01,0.03 --dr_armature 0.8,1.2 --dr_damping 0.8,1.2</code></td><td class="n">RP1 at friction 0.25 under topic latency: failed clips 16.1% &rarr; 54.7% without it and the floor-friction fix</td>
+      <td>Contact stiffness, rotor armature and joint damping drawn once per env; the friction randomization now reaches the floor (the static body <code>terrain</code>), so the effective friction actually goes below 1.0. PD-gain randomization (<code>--dr_kp</code>) is off: it slows LAFAN1 learning on G1 (return 0.74 vs 0.85 at 3.5k).</td></tr>
+<tr><td>Horizon 32</td><td><code>--horizon 32</code></td><td class="n">16 steps: +5.9 mm</td>
       <td>Shorter chains lean on &nabla;<sub>s</sub>V, which is only loosely fit.</td></tr>
   <tr><td>Reference-action skip</td><td><code>--pi_ref_skip</code></td><td class="n">+5.6 mm</td>
       <td>The network refines the next reference pose instead of rebuilding it.</td></tr>

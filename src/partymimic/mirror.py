@@ -13,6 +13,7 @@ from . import terrain
 from .robot import RobotSpec
 
 _FLIP_TYPES = ("roll", "yaw")
+_PER_JOINT = ("kp", "kd", "armature", "damping")  # per-joint scales: the partner's value, no sign
 
 
 class Mirror:
@@ -27,7 +28,7 @@ class Mirror:
         self.sign = torch.tensor(robot.mirror_sign or sign, device=device)
         self.M = torch.diag(torch.tensor([1.0, -1.0, 1.0], device=device))
         self.xi_slices = xi_slices
-        unknown = set(xi_slices) - {"friction", "joint_offset", "com", "payload", "terrain"}
+        unknown = set(xi_slices) - {"friction", "joint_offset", "com", "payload", "terrain", "solref", *_PER_JOINT}
         assert not unknown, f"mirror of sim-context entries {unknown} not defined"
 
     def joints(self, x: torch.Tensor) -> torch.Tensor:
@@ -44,6 +45,9 @@ class Mirror:
         out[..., sl] = self.joints(xi[..., sl])
         c = self.xi_slices["com"]
         out[..., c.start + 1] = -xi[..., c.start + 1]  # lateral COM offset
+        for n in _PER_JOINT:
+            if n in self.xi_slices:
+                out[..., self.xi_slices[n]] = xi[..., self.xi_slices[n]][..., self.perm]
         if "payload" in self.xi_slices:  # left / right wrist
             out[..., self.xi_slices["payload"]] = xi[..., self.xi_slices["payload"]].flip(-1)
         if "terrain" in self.xi_slices:

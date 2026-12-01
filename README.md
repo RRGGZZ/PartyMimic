@@ -89,7 +89,8 @@ checkpoint's recipe (`--init` lists them when they are missing); the clip alloca
 ```bash
 mkdir -p deploy && uv run python tools/export_deploy_onnx.py checkpoints/g1_mlp.pt deploy/g1_mlp.onnx  # + .yaml
 SIM2REAL=<patched sim2real checkout> bash scripts/eval.sh checkpoints/g1_mlp.pt eval/g1_mlp g1    # see Evaluate
-F=(--obs_err kp --act_lag 0,0)   # the shipped checkpoints' recipe on top of the defaults
+F=(--obs_err kp --act_lag 0,0 --wrist_frame world --wrist_std 0 --wrist_ori_kernel 0   # the shipped checkpoints'
+   --dr_solref "" --dr_armature "" --dr_damping "")                                    # recipe on top of the defaults
 bash scripts/train.sh logs/g1_ft --robot g1mj --motion_dir <a few clips> --init checkpoints/g1_mlp.pt "${F[@]}" --iterations 2000
 ```
 
@@ -231,8 +232,10 @@ at 22.6 and 23.4 GB. Checkpoints are written every 2,000 iterations (`ckpt_00200
 
 - The defaults are the deployment recipe: the project-page recipe's kernels, guards and end-effector terms
   (`--std_scale 0.35 --v_clip 10 --v_clip_raw --wm_guard 5 --v_guard 5 --action_noise 0 --wrist_kernel 0.5
-  --wrist_payload 2`) plus a command lag in training (`--act_lag 1,4`), without the clip allocation and the
-  `--obs_err kp` block. The shipped checkpoints were trained with the project-page recipe below (no command lag).
+  --wrist_payload 2`) plus a command lag in training (`--act_lag 1,4`), the wrist kernels in the pelvis frame
+  (`--wrist_frame pelvis --wrist_std 0.05 --wrist_ori_kernel 0.5 --wrist_ori_std 0.3`) and static contact and joint
+  randomization (`--dr_solref 0.01,0.03 --dr_armature 0.8,1.2 --dr_damping 0.8,1.2`), without the clip allocation and
+  the `--obs_err kp` block. The shipped checkpoints were trained with the project-page recipe below (none of these).
 - `--ref_enc xattn`: the cross-attention reference encoder. Lower error on Dance, Ground and Extreme (tables above)
   for 1.6x the training time. It needs more than 24 GB; on a 24 GB card add `--pi_batch 1024` (G1: 29 min).
 - `--interface sparse5`: the policy gets only the pelvis, head, wrist and ankle poses of the reference, no joint
@@ -244,12 +247,14 @@ at 22.6 and 23.4 GB. Checkpoints are written every 2,000 iterations (`ckpt_00200
   highly dynamic clips.
 
 **The project-page recipe.** The PartyMimic rows of the [project page](docs/index.html#results) were trained
-before the command lag: the defaults with `--act_lag 0,0`, plus the clip allocation and `--obs_err kp`:
+before the command lag, the wrist kernels in the pelvis frame and the static randomization: the defaults with those
+off, plus the clip allocation and `--obs_err kp`:
 
 ```bash
 # per-clip motion features for the clip allocation, once per library (RP1 runs read the G1 library's file)
 uv run python tools/motion_prior.py data/motions/g1_mix data/motions/g1_mix_prior.npz --robot g1mj
-R=(--act_lag 0,0
+R=(--act_lag 0,0 --wrist_frame world --wrist_std 0 --wrist_ori_kernel 0
+   --dr_solref "" --dr_armature "" --dr_damping ""
    --reset_alloc lp --start_alloc lp --alloc_lambda 0.15 --alloc_last 1 --cover_win 100000000
    --motion_prior data/motions/g1_mix_prior.npz)
 bash scripts/train.sh logs/g1_page  --robot g1mj --motion_dir data/motions/g1_mix  --seed 0 --obs_err kp "${R[@]}"
@@ -278,6 +283,23 @@ bash scripts/train.sh logs/rp1_page --robot rp1  --motion_dir data/motions/rp1_m
   no clip allocation, no `--obs_err kp`) on the mirrored and screened library to 0.39°, 27 and 1.03 cm/s, the same as
   without latency (0.32°, 24, 0.98 cm/s). Over all four splits the defaults keep jerk 113 and slip 6.7 cm/s under
   that latency against 350 and 13.3 cm/s for the project-page recipe ([page: Sim2real](docs/index.html#sim2real)).
+- Wrist kernels (defaults `--wrist_frame pelvis --wrist_std 0.05 --wrist_ori_kernel 0.5 --wrist_ori_std 0.3`): the
+  wrist position kernel compares the wrists in the robot's and the reference's own pelvis frames, so leg and root
+  errors do not count twice, with an absolute width (`--wrist_std`, m, independent of `--std_scale`), plus a wrist
+  orientation kernel. `--wrist_frame world --wrist_std 0 --wrist_ori_kernel 0` is the earlier kernel.
+- Static randomization (defaults `--dr_solref 0.01,0.03 --dr_armature 0.8,1.2 --dr_damping 0.8,1.2`, drawn once per
+  env, seen by the world model and the critic): the contact time constant of the robot's collision geoms and the
+  per-joint rotor armature and passive damping. The friction randomization (0.3–1.2) now reaches the floor: mjlab's
+  floor belongs to the static body `terrain`, not to the world body, so it kept friction 1.0, and since MuJoCo takes
+  the larger friction of a contact pair the effective friction never dropped below 1.0. PD gains can be randomized
+  too (`--dr_kp 0.8,1.2 --dr_kd 0.8,1.2`, off): on G1 LAFAN1 they cut the return at 3,500 iterations from 0.85 to
+  0.74 without a measurable gain under the perturbations below. `--init` widens the world model and the critic of a
+  checkpoint trained without these terms. RP1, 12k iterations, 2 seeds, mirrored and screened library, latency of the
+  topic pipeline: under friction 0.25 the failed clips over the four splits drop from 54.7% to 16.1% (manipulation
+  8.9% to 0%), under the PD, mass and push combination from 10.6% to 7.5%; nominal tracking is unchanged
+  (manipulation 19.2 vs 19.5 mm). LAFAN1 (40 clips, 3,500 iterations): G1 reaches the 0.82 return at 1,900–2,000
+  iterations instead of 1,600–1,700 (0.848 vs 0.858 at 3,500), RP1 at 2,500 (0.827; 0.819–0.833 before). The
+  defaults train 1–2% slower per iteration.
 
 `uv run python -m partymimic.train -h` lists the remaining options.
 

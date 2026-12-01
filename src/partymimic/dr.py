@@ -52,6 +52,9 @@ class DomainRandCfg:
     armature_range: tuple[float, float] | None = None
     damping_range: tuple[float, float] | None = None
     """Per-joint scale of the rotor armature / passive joint damping, per episode."""
+    static: bool = False
+    """Draw solref, PD gains, armature and damping once per env (startup) instead of per episode: the collection
+    graph's masked reset supports no per-episode terms."""
     push_interval_s: tuple[float, float] | None = None
     push_velocity: tuple[float, ...] = (0.0,) * 6
     """Root velocity kick (x, y, z, roll, pitch, yaw half-ranges) every push_interval_s."""
@@ -157,10 +160,17 @@ class DomainRandomizer:
         geom_names = ent.geom_names
         self.friction_geoms = (ent.indexing.geom_ids if c.friction_geoms is None else
                                ent.indexing.geom_ids[[i for i, n in enumerate(geom_names) if re.fullmatch(c.friction_geoms, n)]])  # fmt: skip
-        self.ground_geoms = torch.nonzero(torch.as_tensor(sim.mj_model.geom_bodyid == 0, device=dev)).flatten()
+        mj = sim.mj_model  # ground: geoms of bodies welded to the world (mjlab's floor is the static body "terrain")
+        self.ground_geoms = torch.nonzero(torch.as_tensor(mj.body_weldid[mj.geom_bodyid] == 0, device=dev)).flatten()
         if c.solref_geoms is not None:
-            self.solref_geoms = ent.indexing.geom_ids[[i for i, n in enumerate(geom_names) if re.fullmatch(c.solref_geoms, n)]]
+            sel = [i for i, n in enumerate(geom_names) if re.fullmatch(c.solref_geoms, n)]
+            if not sel:  # unnamed collision geoms (g1: the URDF-converted MJCF): every colliding geom of the robot
+                g = ent.indexing.geom_ids.cpu().numpy()
+                sel = [i for i, j in enumerate(g) if mj.geom_contype[j] or mj.geom_conaffinity[j]]
+                print(f"solref DR: no robot geom matches {c.solref_geoms!r}; using its {len(sel)} colliding geoms", flush=True)
+            self.solref_geoms = ent.indexing.geom_ids[sel]
         self.dof_ids = ent.indexing.joint_v_adr
+        assert list(ent.joint_names) == list(robot.joint_names), "xi's per-joint slices index the entity's joints"
 
         # mjlab dr terms used per episode, with their resolved entity configs
         self._terms: list[tuple] = []
@@ -228,6 +238,8 @@ class DomainRandomizer:
             b = self.wrist_body_ids
             sim.model.body_mass[:, b] = sim.get_default_field("body_mass")[b] + kg
             sim.recompute_constants(RecomputeLevel.set_const)
+        if c.static and not self.eval_mode:
+            self._params(xi, torch.arange(N, device=dev))
 
     # ------------------------------------------------------------------ per episode
     def reset_masked(self, xi: torch.Tensor, mask: torch.Tensor):
@@ -244,6 +256,13 @@ class DomainRandomizer:
         c, sim, env, L = self.cfg, self.env.sim, self.env, self.layout
         n, dev = len(env_ids), env.device
         xi[env_ids, L.slices["joint_offset"]] = (2 * torch.rand(n, self.J, device=dev) - 1) * self.joint_offset_half
+        if not c.static:
+            self._params(xi, env_ids)
+
+    def _params(self, xi: torch.Tensor, env_ids: torch.Tensor):
+        """solref, the mjlab terms and the sensing terms of env_ids, read back into xi."""
+        c, sim, env, L = self.cfg, self.env.sim, self.env, self.layout
+        n, dev = len(env_ids), env.device
         if c.solref_geoms is not None:
             tc = torch.empty(n, 1, device=dev).uniform_(*c.solref_timeconst)
             dr_ = torch.empty(n, 1, device=dev).uniform_(*c.solref_dampratio)
@@ -265,9 +284,11 @@ class DomainRandomizer:
         if c.pd_gain_scale:
             kp = torch.ones(n, self.J, device=dev)
             kd = torch.ones(n, self.J, device=dev)
-            for act in env.robot.actuators:
-                kp[:, act.target_ids] = act.stiffness[env_ids] / act.default_stiffness[env_ids]
-                kd[:, act.target_ids] = act.damping[env_ids] / act.default_damping[env_ids]
+            gain, bias = sim.get_default_field("actuator_gainprm"), sim.get_default_field("actuator_biasprm")
+            for act in env.robot.actuators:  # position actuators: mjlab's dr.pd_gains scales gainprm[0], biasprm[1, 2]
+                u = act.global_ctrl_ids
+                kp[:, act.target_ids] = sim.model.actuator_gainprm[env_ids[:, None], u, 0] / gain[u, 0]
+                kd[:, act.target_ids] = sim.model.actuator_biasprm[env_ids[:, None], u, 2] / bias[u, 2]
             xi[env_ids, L.slices["kp"]], xi[env_ids, L.slices["kd"]] = kp, kd
         if c.armature_range is not None:
             xi[env_ids, L.slices["armature"]] = sim.model.dof_armature[env_ids[:, None], self.dof_ids] / sim.get_default_field("dof_armature")[self.dof_ids]

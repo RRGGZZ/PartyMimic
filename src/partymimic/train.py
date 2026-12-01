@@ -51,9 +51,29 @@ parser.add_argument("--wrist_kernel", type=float, default=0.5,
                     help="weight of an extra wrist position kernel in the tracking reward (0 = off)")
 parser.add_argument("--wrist_std_mult", type=float, default=0.5,
                     help="--wrist_kernel: its std as this x the body position std (after --std_scale)")
+parser.add_argument("--wrist_std", type=float, default=0.05,
+                    help="--wrist_kernel: absolute std (m), independent of --std_scale (0 = --wrist_std_mult)")
+parser.add_argument("--wrist_frame", choices=["world", "pelvis"], default="pelvis",
+                    help="wrist kernels: world = against the root-re-anchored reference (leg / root errors count), "
+                         "pelvis = wrist poses in the robot's / reference's own pelvis frame")
+parser.add_argument("--wrist_ori_kernel", type=float, default=0.5,
+                    help="weight of a wrist orientation kernel in the tracking reward (0 = off)")
+parser.add_argument("--wrist_ori_std", type=float, default=0.3, help="--wrist_ori_kernel: its std (rad)")
+parser.add_argument("--rate_ref", type=float, default=0.0,
+                    help="penalty weight of the leg setpoint change beyond the reference's (RewardCfg.w_rate_ref; 0 = off)")
+parser.add_argument("--foot_stance", type=float, default=0.0,
+                    help="weight of the bounded foot rocking / slip reward in reference stance (RewardCfg.w_foot; 0 = off)")
+parser.add_argument("--contact_floor", action="store_true",
+                    help="contact reward: simulated contact against the clip's foot floor, not the fixed 4.5 cm")
 parser.add_argument("--wrist_payload", type=float, default=2.0,
                     help="hidden payload randomization: up to this many kg at each wrist, once per env (0 = off)")
 parser.add_argument("--payload_p0", type=float, default=0.25, help="--wrist_payload: share of envs without payload")
+parser.add_argument("--dr_kp", type=str, default="", help="lo,hi: per-joint PD stiffness scale, once per env ('' = off)")
+parser.add_argument("--dr_kd", type=str, default="", help="lo,hi: per-joint PD damping scale (with --dr_kp; '' = as --dr_kp)")
+parser.add_argument("--dr_solref", type=str, default="0.01,0.03", help="lo,hi: contact solref time constant of the robot geoms, once per env ('' = off)")
+parser.add_argument("--dr_dampratio", type=str, default="1,1", help="lo,hi: its damping ratio (with --dr_solref)")
+parser.add_argument("--dr_armature", type=str, default="0.8,1.2", help="lo,hi: per-joint rotor armature scale, once per env ('' = off)")
+parser.add_argument("--dr_damping", type=str, default="0.8,1.2", help="lo,hi: per-joint passive damping scale, once per env ('' = off)")
 parser.add_argument("--kp_skip", action=ON, default=None,
                     help="sparse5 (default on): reference-action skip on an estimated reference, a = kp2q(goal) / alpha + dec(...), "
                          "kp2q an MLP from the goal to q_ref(f+1) - q0 fit to the motion library before training, frozen")
@@ -234,6 +254,19 @@ robot = get_robot(args.robot)
 if args.wrist_payload > 0:
     robot = dataclasses.replace(robot, dr=dataclasses.replace(robot.dr, wrist_payload=args.wrist_payload,
                                                               payload_p0=args.payload_p0))
+_rng = lambda s: tuple(float(x) for x in s.split(","))  # noqa: E731
+_dr = {}
+if args.dr_kp:
+    _groups = len(robot.robot_cfg().articulation.actuators)  # mjlab actuator groups; gains drawn per joint within each
+    _dr["pd_gain_scale"] = ((tuple(range(_groups)), _rng(args.dr_kp), _rng(args.dr_kd or args.dr_kp)),)
+if args.dr_solref:
+    _dr.update(solref_geoms=".*_collision", solref_timeconst=_rng(args.dr_solref), solref_dampratio=_rng(args.dr_dampratio))
+if args.dr_armature:
+    _dr["armature_range"] = _rng(args.dr_armature)
+if args.dr_damping:
+    _dr["damping_range"] = _rng(args.dr_damping)
+if _dr:
+    robot = dataclasses.replace(robot, dr=dataclasses.replace(robot.dr, static=True, **_dr))
 J = robot.num_joints
 kin = Kinematics(robot, dev)
 if args.terrain and not os.path.exists(os.path.join(args.motion_dir or robot.motion_dir, "terrain.json")):
@@ -250,7 +283,10 @@ _rc, _s = RewardCfg(), args.std_scale
 mdp = MDP(kin, motion, torch.tensor(robot.default_joint_pos_list(), device=dev), layout.dim, robot.sensing,
           RewardCfg(body_pos_std=_rc.body_pos_std * _s, body_ori_std=_rc.body_ori_std * _s,
                     root_pos_std=_rc.root_pos_std * _s, root_ori_std=_rc.root_ori_std * _s,
-                    w_wrist=args.wrist_kernel, wrist_std=_rc.body_pos_std * _s * args.wrist_std_mult))
+                    w_wrist=args.wrist_kernel,
+                    wrist_std=args.wrist_std or _rc.body_pos_std * _s * args.wrist_std_mult,
+                    wrist_frame=args.wrist_frame, w_wrist_ori=args.wrist_ori_kernel, wrist_ori_std=args.wrist_ori_std,
+                    w_rate_ref=-args.rate_ref, w_foot=args.foot_stance, contact_floor=args.contact_floor))
 pipe = ObsPipeline(robot, mdp, layout, dev, PHYSICS_DT)
 # every update and the collection step run as CUDA graphs: the sensing chain must be stateless
 assert not pipe.stateful, f"{args.robot}: stateful sensing (filters, delays) is not supported"
@@ -355,6 +391,50 @@ def load_opt_states(ck: dict):
 
 INIT_BINS = None  # --resume: reset-sampler statistics, copied into the simulator once it exists
 RESUME_CTRL = None  # --resume: the control state of last.pt, applied once the objects exist
+DR_SLICES = ("solref", "kp", "kd", "armature", "damping")
+
+
+def _widen(sd: dict, new: dict, layer: str, norm: str | None, cols: torch.Tensor) -> dict:
+    """sd with the input weights of Linear ``layer`` (and RunningNorm ``norm``) moved to the columns ``cols`` of the
+    wider shapes of ``new``; the other columns get zero weights and new's (default) normalization."""
+    out = dict(sd)
+    W = sd[layer + ".weight"]
+    Wn = torch.zeros_like(new[layer + ".weight"])
+    Wn[:, cols] = W
+    out[layer + ".weight"] = Wn
+    if norm is not None:
+        for b in ("mean", "var"):
+            x = new[f"{norm}.{b}"].clone()
+            x[cols] = sd[f"{norm}.{b}"]
+            out[f"{norm}.{b}"] = x
+    return out
+
+
+_DR_ARG = {"solref": "dr_solref", "kp": "dr_kp", "kd": "dr_kp", "armature": "dr_armature", "damping": "dr_damping"}
+
+
+def dr_surgery(ck: dict) -> dict:
+    """--init --dr_* from a run without them (checkpoints before the static DR defaults): their xi slices (contiguous,
+    after 'payload' and before 'terrain') in the world model's and the critic's input, zero weights at first; the
+    policy does not see xi."""
+    names = [n for n in DR_SLICES if n in layout.slices]
+    new = [n for n in names if not ck.get("args", {}).get(_DR_ARG[n])]
+    if not new:
+        return ck
+    assert new == names, f"--init {args.init}: has DR {sorted(set(names) - set(new))} but not {new}"
+    g0, g1 = layout.slices[names[0]].start, layout.slices[names[-1]].stop
+    assert sum(layout.slices[n].stop - layout.slices[n].start for n in names) == g1 - g0
+    ck = dict(ck)
+    p = inv_dim(J) + J * (2 if wm.use_prev_action else 1) + g0
+    ck["wm"] = _widen(ck["wm"], wm.state_dict(), "net.0", "in_norm",
+                      torch.cat((torch.arange(p), torch.arange(p + g1 - g0, wm.in_dim))).to(dev))
+    p = inv_dim(J) + J + len(kin.tracked_idx) * 3 + 3 + 6 + g0
+    ck["critic"] = _widen(ck["critic"], critic.state_dict(), "net.0", "norm",
+                          torch.cat((torch.arange(p), torch.arange(p + g1 - g0, CRITIC_IN))).to(dev))
+    print(f"--init --dr: widened the world model and critic (+{g1 - g0} sim context {names} at {g0} of xi)", flush=True)
+    return ck
+
+
 if args.resume:
     # needs the full training state: last.pt. "pi" is the Polyak average with --pi_ema (what evaluation uses), so the
     # live policy comes from "pi_live" and the average from "pi_avg"
@@ -383,6 +463,7 @@ elif args.init:
     ck = torch.load(args.init, map_location=dev, weights_only=False)
     assert "critic" in ck, f"--init {args.init}: no critic (use last.pt)"
     check_pruned(ck.get("args", {}), what=args.init)
+    ck = dr_surgery(ck)
     try:
         wm.load_state_dict(ck["wm"]), pi.load_state_dict(ck.get("pi_live", ck["pi"])), critic.load_state_dict(ck["critic"])
     except RuntimeError as e:
@@ -415,7 +496,10 @@ def _wm_rollout(s, a, a_prev, xi):
 _FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
 FEET = [robot.tracked_bodies.index(b) for b in _FEET] if all(b in robot.tracked_bodies for b in _FEET) else []
 mdp.feet = FEET
+mdp.alpha = torch.tensor(robot.action_scale_list(), device=dev)
+mdp.legs = [j for j, n in enumerate(robot.joint_names) if any(k in n for k in ("_hip_", "_knee_", "_ankle_"))]
 assert args.contact_reward == 0 or FEET, "--contact_reward needs foot bodies (g1)"
+assert args.foot_stance == 0 or FEET, "--foot_stance needs foot bodies (g1)"
 motion.set_ref_contact(FEET)
 
 
