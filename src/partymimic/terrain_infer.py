@@ -68,7 +68,14 @@ def _init(robot_name: str, motion_dir: str):
     BODY = {g: M.body(int(M.geom_bodyid[g])).name for g in BOT}
     root, torso = spec.tracked_bodies[0], spec.tracked_bodies[7]
     FOOT = [g for g in BOT if "ankle_roll" in BODY[g]]
-    HAND = [g for g in BOT if "wrist" in BODY[g]]
+    def _in_hand(b: int) -> bool:  # a wrist link or below it (a dexterous hand's palm and fingers)
+        while b > 0:
+            if "wrist" in M.body(b).name:
+                return True
+            b = int(M.body_parentid[b])
+        return False
+
+    HAND = [g for g in BOT if _in_hand(int(M.geom_bodyid[g]))]
     PELVIS = [g for g in BOT if BODY[g] == root]
     BACK = [g for g in BOT if BODY[g] in (root, torso) or "shoulder" in BODY[g]]
     assert FOOT and HAND and PELVIS, (robot_name, sorted(set(BODY.values())))

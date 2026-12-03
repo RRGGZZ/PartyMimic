@@ -17,7 +17,7 @@ from mjlab.scene import Scene, SceneCfg
 from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 from mjlab.terrains import TerrainEntityCfg
 
-from . import terrain
+from . import grip, terrain
 from .dr import DomainRandomizer, XiLayout
 from .mdp import MAX_STEP_REWARD, MDP, flatten_state
 from .motion import CONTROL_DT, MotionLib
@@ -144,6 +144,11 @@ class TrackingSim:
         if terrain.enabled:
             self.randomizer.ground_geoms = torch.cat((self.randomizer.ground_geoms, self.terrain_geom))
         self.randomizer.startup(self.xi)
+        self.grip = None
+        if grip.enabled:
+            wb = [kin_name for kin_name in robot.tracked_bodies if "_wrist_" in kin_name]
+            wb = [next(n for n in wb if n.startswith(s)) for s in ("left", "right")]
+            self.grip = grip.GripSim(self, wb, grip.capsule_offsets(robot.mjcf_path, wb), train=self.randomize)
 
         # ---- sensing (stateful signal chain only if the robot defines one) ----
         self.pipe = ObsPipeline(robot, mdp, self.layout, dev, PHYSICS_DT)
@@ -246,8 +251,11 @@ class TrackingSim:
             return
         n = len(env_ids)
         dev = self.device
+        seeded = None
         if frames is None:
             frames, bins = self.sample_frames(n)
+            if self.grip is not None:
+                frames, bins, seeded = self.grip.seed_frames(frames, bins)
         else:
             bins = self.motion.frame_bin[frames]
         m, c = self.motion, self.spec.dr
@@ -282,6 +290,13 @@ class TrackingSim:
             boxes = self.motion.terrain_boxes[self.motion.clip_id[frames]]
             self.xi[env_ids, self.layout.slices["terrain"]] = boxes.flatten(-2)
             self._place_terrain(boxes, env_ids)
+        if self.grip is not None:
+            mask = torch.zeros(self.N, dtype=torch.bool, device=dev)
+            mask[env_ids] = True
+            self.grip.seeded.zero_()
+            if seeded is not None:
+                self.grip.seeded[env_ids] = seeded
+            self.grip.reset_masked(mask)
         self.obs_fresh.index_fill_(0, env_ids, True)
 
     def reset_masked(self, mask: torch.Tensor, frames: torch.Tensor | None = None):
@@ -297,8 +312,13 @@ class TrackingSim:
         d1 = d.unsqueeze(-1)
         if frames is None:
             frames, bins = self.sample_frames(N, gate=d.any())
+            if self.grip is not None:
+                frames, bins, seeded = self.grip.seed_frames(frames, bins)
+                self.grip.seeded.copy_(seeded)
         else:
             bins = m.frame_bin[frames]
+            if self.grip is not None:
+                self.grip.seeded.zero_()
         p, R, v, w, q, qd = (x.clone() for x in m.ref_state(frames))
         if self.reset_noise:
             u = lambda half: torch.stack([torch.empty(N, device=dev).uniform_(-h, h) for h in half], -1)  # noqa: E731
@@ -345,6 +365,8 @@ class TrackingSim:
             boxes = self.motion.terrain_boxes[self.motion.clip_id[frames]]
             self.xi[:, sl] = torch.where(d1, boxes.flatten(-2), self.xi[:, sl])
             self._place_terrain(self.xi[:, sl].unflatten(-1, (terrain.BOXES, terrain.BOX)))
+        if self.grip is not None:
+            self.grip.reset_masked(d)
         self.obs_fresh |= d
 
     def _place_terrain(self, boxes: torch.Tensor, env_ids: torch.Tensor | None = None) -> None:
@@ -466,6 +488,8 @@ class TrackingSim:
             if lagged:
                 self.robot.set_joint_position_target(torch.where(k < lag, self.prev_target, target))
             self.scene.write_data_to_sim()
+            if self.grip is not None:
+                self.grip.substep(PHYSICS_DT)
             self.sim.step()
             self.scene.update(PHYSICS_DT)
             if self.pipe.stateful:
@@ -477,6 +501,9 @@ class TrackingSim:
         S1 = self.state()
         f1 = f + 1
         r, terms = self.mdp.reward(S1, f1, a, a_prev, terms=True)
+        if self.grip is not None:
+            r_grip = self.grip.reward()
+            r = r + r_grip
         term = self.mdp.termination(S1, f1)
         s, s1 = flatten_state(S), flatten_state(S1)
         # a simulator blow-up (possible under extreme randomization) ends the episode and stays out of the statistics
@@ -493,6 +520,9 @@ class TrackingSim:
         }  # fmt: skip
         if self.pipe.stateful:
             out["o"], out["obs_state"] = o, self.pipe.pack(o_state)
+        if self.grip is not None:
+            out["r_grip"] = torch.where(bad, 0.0, r_grip)
+            self.grip.control(f1, ep_step + 1)
         if self.push_enabled:
             out["cut"] = done | self._push(done)
         # bookkeeping

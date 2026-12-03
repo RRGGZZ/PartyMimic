@@ -32,6 +32,7 @@ from partymimic.mdp import MAX_STEP_REWARD, MDP
 from partymimic.motion import MotionLib, load_npz
 from partymimic.networks import Policy, policy_kwargs
 from partymimic.robot import get_robot
+import partymimic.grip as grip
 import partymimic.terrain as terrain
 
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -39,6 +40,7 @@ dev = "cuda:0"
 ck = torch.load(args.ckpt, map_location=dev, weights_only=False)
 a_ = ck["args"]
 terrain.enabled = bool(a_.get("terrain"))  # the clips' <motion_dir>/terrain.json, as in training
+grip.enabled = bool(a_.get("grip"))  # --grip policies: hold flag 0 throughout (no holds)
 robot = get_robot(args.robot or a_.get("robot", "g1"))
 kin = Kinematics(robot, dev)
 files = sorted(glob.glob(os.path.join(args.motion_dir, "*.npz")))

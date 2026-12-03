@@ -20,7 +20,7 @@ from mjlab.envs.mdp import dr
 from mjlab.managers.event_manager import RecomputeLevel
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
-from . import terrain
+from . import grip, terrain
 
 if TYPE_CHECKING:
     from .robot import RobotSpec
@@ -136,6 +136,9 @@ class XiLayout:
         if s.joint_vel_filter is not None:
             lo, hi = s.joint_vel_filter.tau_scale_range
             add("qd_tau_scale", [(lo + hi) / 2], [max((hi - lo) / 2, 1e-6)])
+        if grip.enabled:  # the held object (grip.FIELDS), written by the simulator / imagination every step
+            add("grip", list(grip.CENTER), list(grip.SCALE))
+            grip.XI_ON = self.slices["grip"].start
         if terrain.enabled:  # raw boxes, last (terrain.with_scan replaces them by the height scan)
             add("terrain", [0.0] * terrain.XI_DIM, [1.0] * terrain.XI_DIM)
         self.dim = len(centers)

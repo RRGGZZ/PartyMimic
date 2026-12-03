@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import torch
 
-from . import terrain
+from . import grip, terrain
 from .kinematics import Kinematics
 from .motion import CONTROL_DT, SPARSE5_ERR, MotionLib
 from .rotations import mat_to_6d, mm3, mv3, quat_to_mat, mat_to_quat, rot_angle_sq, so3_log, yaw_mat
@@ -27,14 +27,14 @@ def obs_err_dim(interface: str = "joint", obs_err: str = "none") -> int:
 
 
 def obs_dim(J: int, interface: str = "joint", obs_err: str = "none") -> int:
-    return J + J + 3 + 3 + J + 6 + obs_err_dim(interface, obs_err)
+    return J + J + 3 + 3 + J + 6 + grip.hold_dim() + obs_err_dim(interface, obs_err)
 
 
 def obs_scale(J: int, interface: str = "joint", obs_err: str = "none") -> torch.Tensor:
     # normalization of the obs before the policy (qd and angular velocity are large)
     return torch.cat(
         (torch.ones(J), torch.full((J,), 0.1), torch.full((3,), 0.25), torch.ones(3), torch.ones(J), torch.ones(6),
-         torch.ones(obs_err_dim(interface, obs_err)))  # fmt: skip
+         torch.ones(grip.hold_dim()), torch.ones(obs_err_dim(interface, obs_err)))  # fmt: skip
     )
 
 
@@ -146,6 +146,8 @@ class MDP:
         g_b = -R[..., 2, :]  # R^T (0,0,-1)
         rel = mat_to_6d(mm3(Rt, self.motion.root_R[f]))
         o = (q - self.default_q - dq0, qd, mv3(Rt, w), g_b, a_prev, rel)
+        if grip.hold_dim():  # the hold flag (the interface's grasp command)
+            o += (xi[..., grip.XI_ON : grip.XI_ON + 1],)
         if self.interface == "sparse5" or self.obs_err == "kp":
             o += (self.kp_err(R, q - dq0, f),)
         return torch.cat(o, -1)

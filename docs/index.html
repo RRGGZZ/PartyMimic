@@ -482,8 +482,7 @@
   RP1 from 80,000 on (one dip to 98.1% at 70k on fast jogging turns). Stairs and ladders remain the hard part (G1 at
   170k: 71% and 25%); the ladder is a crude model and the policy cannot see the next rung. Both runs used an earlier
   version of the check (821 G1 and 2,324 RP1 clips dropped). For reference, the SuperMimic paper reports 25 failed
-  clips of 129,514 after 3 h, under its own setup and evaluation, which we have not reproduced. Per-category tables
-  are in the <a href="https://github.com/Roboparty/PartyMimic#terrain-the-full-bones-seed">README</a>.</p>
+  clips of 129,514 after 3 h, under its own setup and evaluation, which we have not reproduced.</p>
 <div class="vrow">Unitree G1</div>
 <div class="videos">
   <div><video src="static/videos/terrain_g1_chair.mp4" autoplay muted loop playsinline controls preload="metadata"></video>Chair: sit down</div>
@@ -878,7 +877,7 @@
     <code>--terrain</code> (boxes inferred and checked on the first run; RP1: <code>rp1_full</code>).</li>
   <li>Two GPUs: add <code>--pipeline</code>. Fine-tune on a few clips before deployment: <code>--init &lt;run&gt;/last.pt</code>.</li>
   <li>Trained checkpoints (MLP, joint references): <code>checkpoints/g1_mlp.pt</code> and <code>checkpoints/rp1_mlp.pt</code>;
-    RP1 with DH116S hands for picking things up: <code>checkpoints/rp1_dh116s_g3.*</code> (see <a href="#agent-load">below</a>).</li>
+    RP1 with DH116S hands for picking things up: <code>checkpoints/rp1_dh116s.*</code> (see <a href="#agent-load">below</a>).</li>
   <li>Diversity analysis of a library: <code>tools/diversity/analyze.py</code>.</li>
 </ul>
 
@@ -916,7 +915,8 @@
   sparse keypoint command while the ground is uneven and the hands carry or squeeze something it cannot see. The
   terrain, a hidden payload at the wrists and a held object exist only in the simulator, and the world model and the
   critic are given them. The policy gets its reference, its proprioception and a hold flag, and estimates the load
-  from how its own body moves. Its recipe is published only here; the checkpoint (<code>checkpoints/rp1_dh116s_g3.*</code>)
+  from how its own body moves. The training code (<code>--robot rp1h --grip</code>, commands in the
+  <a href="https://github.com/Roboparty/PartyMimic#train">README</a>), the checkpoint (<code>checkpoints/rp1_dh116s.*</code>)
   and the robot (URDF and training MJCF, <code>assets/rp1_dh116s/</code>) are in the repository.</p>
 <figure class="wide">
   <video src="static/videos/agent_load_arch.mp4" poster="static/videos/agent_load_arch.jpg" autoplay muted loop playsinline controls preload="metadata"></video>
@@ -949,9 +949,11 @@
     width and stiffness; rewards for slip, drop and over-squeeze, and a squeeze target sized for friction 0.5, since
     the policy cannot sense the friction</td></tr>
   <tr><td>Robustness</td><td>PD gains, armature and joint damping &times;0.8&ndash;1.2, contact solref 0.01&ndash;0.03
-    (fixed per environment); command lag 0&ndash;10 ms (<code>--act_lag 0,2</code>)</td></tr>
+    (fixed per environment); foot torsional friction 0.002&ndash;0.02 m (<code>--dr_torsion auto</code>); command lag
+    0&ndash;10 ms (<code>--act_lag 0,2</code>)</td></tr>
   <tr><td>Schedule</td><td>200k iterations from scratch without the object (10.8 h), then 90k iterations with it from
-    there at <code>--lr 1e-4 --kp_steps 0</code> (10 h); 4096 environments, one RTX 4090</td></tr>
+    there at <code>--lr 1e-4 --kp_steps 0</code> (10 h), then 15k with the foot torsional friction (1.6 h); 4096
+    environments, one RTX 4090. The tests below ran on the checkpoint before the last stage.</td></tr>
 </table></div>
 </details>
 <p>The test drives the policy as a planner would, on the full robot. The upper layer is simulated: for each start

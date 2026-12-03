@@ -1,4 +1,4 @@
-model_path: rp1_dh116s_g3.onnx
+model_path: rp1_dh116s.onnx
 joint_names_simulation: &id001
 - left_hip_pitch_joint
 - left_hip_roll_joint
