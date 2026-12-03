@@ -87,8 +87,7 @@ uv run python tools/export_deploy_onnx.py logs/h_final/last.pt deploy/rp1_dh116s
 
 `--init` widens a checkpoint for `--grip` or a new `--dr_*` term, one of the two at a time, hence the order.
 
-The shipped checkpoint is this chain on 137,163 RP1 clips (the full BONES-SEED with LAFAN1, kneeling and crawling,
-KungfuAthlete and 100STYLE, each with its mirror):
+The shipped checkpoint:
 
 | File | Contents |
 |---|---|
@@ -102,7 +101,7 @@ position + wxyz quaternion of pelvis, torso, wrists and ankles at the current an
 (1: squeeze-hold the object between the hands). Outputs: `action` [28] and `load_est` [3] (friction / 50 N,
 squeeze / 50 N, slip speed in m/s). The policy does not drive the fingers; close them with their own controller
 while `hold` is 1. Step 3 brings the stance-foot yaw rate at gait start from 1.07 to 0.26 rad/s (simulated at
-torsion 0.01) with crate lifts unchanged; it has not yet been tested on the real robot.
+torsion 0.01) with crate lifts unchanged.
 
 ## License
 
