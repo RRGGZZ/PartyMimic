@@ -52,6 +52,11 @@ class DomainRandCfg:
     armature_range: tuple[float, float] | None = None
     damping_range: tuple[float, float] | None = None
     """Per-joint scale of the rotor armature / passive joint damping, per episode."""
+    torsion_range: tuple[float, float] | None = None
+    torsion_geoms: str = ".*_foot_.*_collision"
+    torsion_eval: float = 0.01
+    """Torsional friction (m) of ``torsion_geoms``, once per env (evaluation: torsion_eval); the ground's is set to the
+    bottom of the range, since MuJoCo takes the max of a pair. None: the MJCF's (RP1: 0.2, which holds a foot's yaw)."""
     static: bool = False
     """Draw solref, PD gains, armature and damping once per env (startup) instead of per episode: the collection
     graph's masked reset supports no per-episode terms."""
@@ -123,6 +128,8 @@ class XiLayout:
             add("armature", [sum(c.armature_range) / 2] * J, [(c.armature_range[1] - c.armature_range[0]) / 2] * J)
         if c.damping_range is not None:
             add("damping", [sum(c.damping_range) / 2] * J, [(c.damping_range[1] - c.damping_range[0]) / 2] * J)
+        if c.torsion_range is not None:
+            add("torsion", [sum(c.torsion_range) / 2], [max((c.torsion_range[1] - c.torsion_range[0]) / 2, 1e-6)])
         if s.imu is not None:
             add("imu_tilt", [0.0, 0.0], [max(s.imu.tilt, 1e-6)] * 2)
             add("gyro_bias", [0.0] * 3, [max(s.imu.gyro_bias, 1e-6)] * 3)
@@ -169,6 +176,10 @@ class DomainRandomizer:
                 sel = [i for i, j in enumerate(g) if mj.geom_contype[j] or mj.geom_conaffinity[j]]
                 print(f"solref DR: no robot geom matches {c.solref_geoms!r}; using its {len(sel)} colliding geoms", flush=True)
             self.solref_geoms = ent.indexing.geom_ids[sel]
+        if c.torsion_range is not None:
+            sel = [i for i, n in enumerate(geom_names) if re.fullmatch(c.torsion_geoms, n)]
+            assert sel, f"torsion DR: no robot geom matches {c.torsion_geoms!r}"
+            self.torsion_geoms = ent.indexing.geom_ids[sel]
         self.dof_ids = ent.indexing.joint_v_adr
         assert list(ent.joint_names) == list(robot.joint_names), "xi's per-joint slices index the entity's joints"
 
@@ -216,6 +227,13 @@ class DomainRandomizer:
         # ground (world body): lowest friction of the range, since MuJoCo takes the max of a pair
         sim.model.geom_friction[:, self.ground_geoms, 0] = c.friction_range[0] if not self.eval_mode else 1.0
         sim.model.geom_friction[:, self.friction_geoms, 0] = xi[:, self.layout.slices["friction"]]
+        if c.torsion_range is not None:
+            lo, hi = c.torsion_range
+            tor = (torch.full((N, 1), c.torsion_eval, device=dev) if self.eval_mode else
+                   torch.empty(N, 1, device=dev).uniform_(lo, hi))
+            xi[:, self.layout.slices["torsion"]] = tor
+            sim.model.geom_friction[:, self.ground_geoms, 1] = min(lo, c.torsion_eval)
+            sim.model.geom_friction[:, self.torsion_geoms, 1] = tor
         if c.com_mass_range is None and not self.eval_mode:
             com = torch.stack([torch.empty(N, device=dev).uniform_(lo, hi) for lo, hi in self.spec.com_range], -1)
             xi[:, self.layout.slices["com"]] = com

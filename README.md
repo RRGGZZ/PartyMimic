@@ -90,7 +90,7 @@ checkpoint's recipe (`--init` lists them when they are missing); the clip alloca
 mkdir -p deploy && uv run python tools/export_deploy_onnx.py checkpoints/g1_mlp.pt deploy/g1_mlp.onnx  # + .yaml
 SIM2REAL=<patched sim2real checkout> bash scripts/eval.sh checkpoints/g1_mlp.pt eval/g1_mlp g1    # see Evaluate
 F=(--obs_err kp --act_lag 0,0 --wrist_frame world --wrist_std 0 --wrist_ori_kernel 0   # the shipped checkpoints'
-   --dr_solref "" --dr_armature "" --dr_damping "")                                    # recipe on top of the defaults
+   --dr_solref "" --dr_armature "" --dr_damping "" --dr_torsion "")                    # recipe on top of the defaults
 bash scripts/train.sh logs/g1_ft --robot g1mj --motion_dir <a few clips> --init checkpoints/g1_mlp.pt "${F[@]}" --iterations 2000
 ```
 
@@ -234,7 +234,8 @@ at 22.6 and 23.4 GB. Checkpoints are written every 2,000 iterations (`ckpt_00200
   (`--std_scale 0.35 --v_clip 10 --v_clip_raw --wm_guard 5 --v_guard 5 --action_noise 0 --wrist_kernel 0.5
   --wrist_payload 2`) plus a command lag in training (`--act_lag 1,4`), the wrist kernels in the pelvis frame
   (`--wrist_frame pelvis --wrist_std 0.05 --wrist_ori_kernel 0.5 --wrist_ori_std 0.3`) and static contact and joint
-  randomization (`--dr_solref 0.01,0.03 --dr_armature 0.8,1.2 --dr_damping 0.8,1.2`), without the clip allocation and
+  randomization (`--dr_solref 0.01,0.03 --dr_armature 0.8,1.2 --dr_damping 0.8,1.2`, on RP1 also the feet's
+  torsional friction, `--dr_torsion auto`), without the clip allocation and
   the `--obs_err kp` block. The shipped checkpoints were trained with the project-page recipe below (none of these).
 - `--ref_enc xattn`: the cross-attention reference encoder. Lower error on Dance, Ground and Extreme (tables above)
   for 1.6x the training time. It needs more than 24 GB; on a 24 GB card add `--pi_batch 1024` (G1: 29 min).
@@ -254,7 +255,7 @@ off, plus the clip allocation and `--obs_err kp`:
 # per-clip motion features for the clip allocation, once per library (RP1 runs read the G1 library's file)
 uv run python tools/motion_prior.py data/motions/g1_mix data/motions/g1_mix_prior.npz --robot g1mj
 R=(--act_lag 0,0 --wrist_frame world --wrist_std 0 --wrist_ori_kernel 0
-   --dr_solref "" --dr_armature "" --dr_damping ""
+   --dr_solref "" --dr_armature "" --dr_damping "" --dr_torsion ""
    --reset_alloc lp --start_alloc lp --alloc_lambda 0.15 --alloc_last 1 --cover_win 100000000
    --motion_prior data/motions/g1_mix_prior.npz)
 bash scripts/train.sh logs/g1_page  --robot g1mj --motion_dir data/motions/g1_mix  --seed 0 --obs_err kp "${R[@]}"
@@ -300,6 +301,17 @@ bash scripts/train.sh logs/rp1_page --robot rp1  --motion_dir data/motions/rp1_m
   (manipulation 19.2 vs 19.5 mm). LAFAN1 (40 clips, 3,500 iterations): G1 reaches the 0.82 return at 1,900–2,000
   iterations instead of 1,600–1,700 (0.848 vs 0.858 at 3,500), RP1 at 2,500 (0.827; 0.819–0.833 before). The
   defaults train 1–2% slower per iteration.
+- Foot torsional friction (default `--dr_torsion auto`: 0.002–0.02 m per env on RP1, off on G1, whose foot contacts
+  have no torsion). RP1's MJCF gives its collision geoms torsional friction 0.2 m, and MuJoCo takes the larger value
+  of a pair, so in simulation a standing foot can hardly spin: the policy learns to turn on the stance hip yaw (up to
+  0.7 rad between target and measured angle at the first step, about 20 N·m), and on a real floor the foot spins and
+  scuffs. The ground is set to the bottom of the range so the foot's value holds; evaluation uses 0.01. Fine-tuning
+  `rp1_dh116s_g3` for 15k iterations, scored at torsion 0.01: stance-foot yaw rate at gait start 1.07 → 0.26 rad/s
+  (first step 0.76 → 0.19), walking 0.68 → 0.28, turning while walking 0.59 → 0.15, turning in place 0.38 → 0.13;
+  the same fine-tune without it stays at 1.07 / 0.72 / 0.64 / 0.31. Against `rp1_dh116s_g3`: library return 0.931
+  vs 0.935, failed clips 0.33% vs 0.35% (13,014 clips); crate lifts at torsion 0.01 77.8% for both, drops 9.3% vs
+  12.0% (324 episodes).
+  Measured on a fine-tune only: training from scratch with it on is not yet checked.
 
 `uv run python -m partymimic.train -h` lists the remaining options.
 

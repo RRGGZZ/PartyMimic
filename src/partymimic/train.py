@@ -74,6 +74,9 @@ parser.add_argument("--dr_solref", type=str, default="0.01,0.03", help="lo,hi: c
 parser.add_argument("--dr_dampratio", type=str, default="1,1", help="lo,hi: its damping ratio (with --dr_solref)")
 parser.add_argument("--dr_armature", type=str, default="0.8,1.2", help="lo,hi: per-joint rotor armature scale, once per env ('' = off)")
 parser.add_argument("--dr_damping", type=str, default="0.8,1.2", help="lo,hi: per-joint passive damping scale, once per env ('' = off)")
+parser.add_argument("--dr_torsion", type=str, default="auto",
+                    help="lo,hi: torsional friction (m) of the feet, once per env ('' = the MJCF's; auto = 0.002,0.02 "
+                         "on RP1, whose MJCF gives the feet 0.2, off on G1, whose foot contacts have no torsion)")
 parser.add_argument("--kp_skip", action=ON, default=None,
                     help="sparse5 (default on): reference-action skip on an estimated reference, a = kp2q(goal) / alpha + dec(...), "
                          "kp2q an MLP from the goal to q_ref(f+1) - q0 fit to the motion library before training, frozen")
@@ -247,6 +250,8 @@ torch.manual_seed(args.seed)
 networks.AMP_DTYPE = torch.bfloat16 if args.amp == "bf16" else None
 dev = "cuda:0"
 ldev = "cuda:1" if args.pipeline else dev  # the policy learner's GPU
+if args.dr_torsion == "auto":
+    args.dr_torsion = "0.002,0.02" if args.robot.startswith("rp1") else ""
 os.makedirs(args.log_dir, exist_ok=True)
 json.dump(vars(args), open(os.path.join(args.log_dir, "args.json"), "w"), indent=2)
 
@@ -265,6 +270,8 @@ if args.dr_armature:
     _dr["armature_range"] = _rng(args.dr_armature)
 if args.dr_damping:
     _dr["damping_range"] = _rng(args.dr_damping)
+if args.dr_torsion:
+    _dr["torsion_range"] = _rng(args.dr_torsion)
 if _dr:
     robot = dataclasses.replace(robot, dr=dataclasses.replace(robot.dr, static=True, **_dr))
 J = robot.num_joints
@@ -391,7 +398,7 @@ def load_opt_states(ck: dict):
 
 INIT_BINS = None  # --resume: reset-sampler statistics, copied into the simulator once it exists
 RESUME_CTRL = None  # --resume: the control state of last.pt, applied once the objects exist
-DR_SLICES = ("solref", "kp", "kd", "armature", "damping")
+DR_SLICES = ("solref", "kp", "kd", "armature", "damping", "torsion")
 
 
 def _widen(sd: dict, new: dict, layer: str, norm: str | None, cols: torch.Tensor) -> dict:
@@ -410,28 +417,28 @@ def _widen(sd: dict, new: dict, layer: str, norm: str | None, cols: torch.Tensor
     return out
 
 
-_DR_ARG = {"solref": "dr_solref", "kp": "dr_kp", "kd": "dr_kp", "armature": "dr_armature", "damping": "dr_damping"}
+_DR_ARG = {"solref": "dr_solref", "kp": "dr_kp", "kd": "dr_kp", "armature": "dr_armature", "damping": "dr_damping",
+           "torsion": "dr_torsion"}
 
 
 def dr_surgery(ck: dict) -> dict:
-    """--init --dr_* from a run without them (checkpoints before the static DR defaults): their xi slices (contiguous,
-    after 'payload' and before 'terrain') in the world model's and the critic's input, zero weights at first; the
-    policy does not see xi."""
-    names = [n for n in DR_SLICES if n in layout.slices]
-    new = [n for n in names if not ck.get("args", {}).get(_DR_ARG[n])]
+    """--init --dr_* from a run without some of them (checkpoints before the static DR defaults, or before
+    --dr_torsion): their xi slices in the world model's and the critic's input, zero weights at first; the policy does
+    not see xi."""
+    new = [n for n in DR_SLICES if n in layout.slices and not ck.get("args", {}).get(_DR_ARG[n])]
     if not new:
         return ck
-    assert new == names, f"--init {args.init}: has DR {sorted(set(names) - set(new))} but not {new}"
-    g0, g1 = layout.slices[names[0]].start, layout.slices[names[-1]].stop
-    assert sum(layout.slices[n].stop - layout.slices[n].start for n in names) == g1 - g0
+    fresh = torch.zeros(layout.dim, dtype=torch.bool)
+    for n in new:
+        fresh[layout.slices[n]] = True
+    keep = lambda p, dim: torch.cat((torch.arange(p), p + torch.nonzero(~fresh).flatten(),  # noqa: E731
+                                     torch.arange(p + layout.dim, dim))).to(dev)
     ck = dict(ck)
-    p = inv_dim(J) + J * (2 if wm.use_prev_action else 1) + g0
     ck["wm"] = _widen(ck["wm"], wm.state_dict(), "net.0", "in_norm",
-                      torch.cat((torch.arange(p), torch.arange(p + g1 - g0, wm.in_dim))).to(dev))
-    p = inv_dim(J) + J + len(kin.tracked_idx) * 3 + 3 + 6 + g0
+                      keep(inv_dim(J) + J * (2 if wm.use_prev_action else 1), wm.in_dim))
     ck["critic"] = _widen(ck["critic"], critic.state_dict(), "net.0", "norm",
-                          torch.cat((torch.arange(p), torch.arange(p + g1 - g0, CRITIC_IN))).to(dev))
-    print(f"--init --dr: widened the world model and critic (+{g1 - g0} sim context {names} at {g0} of xi)", flush=True)
+                          keep(inv_dim(J) + J + len(kin.tracked_idx) * 3 + 3 + 6, CRITIC_IN))
+    print(f"--init --dr: widened the world model and critic (+{int(fresh.sum())} sim context {new})", flush=True)
     return ck
 
 

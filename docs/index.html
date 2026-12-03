@@ -520,6 +520,8 @@
       <td>The wrist position kernel compares the wrists in each body's own pelvis frame with an absolute 5 cm width, plus a wrist orientation kernel (0.3 rad), so leg and root errors are not charged to the hands.</td></tr>
   <tr><td>Static randomization</td><td><code>--dr_solref 0.01,0.03 --dr_armature 0.8,1.2 --dr_damping 0.8,1.2</code></td><td class="n">RP1 at friction 0.25 under topic latency: failed clips 16.1% &rarr; 54.7% without it and the floor-friction fix</td>
       <td>Contact stiffness, rotor armature and joint damping drawn once per env; the friction randomization now reaches the floor (the static body <code>terrain</code>), so the effective friction actually goes below 1.0. PD-gain randomization (<code>--dr_kp</code>) is off: it slows LAFAN1 learning on G1 (return 0.74 vs 0.85 at 3.5k).</td></tr>
+  <tr><td>Foot torsional friction</td><td><code>--dr_torsion auto</code> (RP1: 0.002&ndash;0.02 m)</td><td class="n">RP1 at torsion 0.01, stance-foot yaw rate at gait start: 1.07 &rarr; 0.26 rad/s (fine-tune of the RP1 + DH116S checkpoint)</td>
+      <td>RP1's MJCF gives the feet torsional friction 0.2 m (MuJoCo takes the larger value of a pair), so a standing foot hardly spins in simulation and the policy turns on the stance hip yaw; on a real floor the foot spins at the first step and scuffs in turns. Off on G1, whose foot contacts have no torsion.</td></tr>
 <tr><td>Horizon 32</td><td><code>--horizon 32</code></td><td class="n">16 steps: +5.9 mm</td>
       <td>Shorter chains lean on &nabla;<sub>s</sub>V, which is only loosely fit.</td></tr>
   <tr><td>Reference-action skip</td><td><code>--pi_ref_skip</code></td><td class="n">+5.6 mm</td>
